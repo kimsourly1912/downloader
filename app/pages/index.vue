@@ -14,6 +14,8 @@ const thumbnailFailed = ref(false)
 let inspection: AbortController | undefined
 let transfer: AbortController | undefined
 
+const interruptedDownloadMessage = 'The download was interrupted on your device. Try again, or turn off download-manager extensions for this site.'
+
 watch(link, () => {
   inspection?.abort()
   transfer?.abort()
@@ -114,9 +116,11 @@ async function download(quality: DownloadQuality) {
   } catch (cause) {
     if (!current.signal.aborted) {
       status.value = ''
-      error.value = cause instanceof Error && cause.message !== 'Failed to fetch' && !(cause instanceof TypeError)
-        ? cause.message
-        : 'We couldn’t download this quality. Try again.'
+      // Browsers reject fetch() and blob() with a TypeError when the connection fails or is cancelled
+      // on the visitor's device, for example by a download-manager extension or antivirus.
+      if (cause instanceof TypeError) error.value = interruptedDownloadMessage
+      else if (cause instanceof Error) error.value = cause.message
+      else error.value = 'We couldn’t download this quality. Try again.'
     }
   } finally {
     downloading.value = undefined
