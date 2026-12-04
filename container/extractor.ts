@@ -21,8 +21,33 @@ export class ExtractionFailure extends Error {
   }
 }
 
-function upstreamFailure(stderr: string): ExtractionFailure {
-  const error = stderr.trim().split('\n').findLast(line => line.startsWith('ERROR:')) ?? stderr
+// Each pattern matches the final `ERROR:` line of yt-dlp 2026.11.23. Warnings are ignored because they can mention
+// sign-in or age limits for a client that yt-dlp then skipped. The order matters: YouTube's bot check also says
+// "Sign in", and a geo block can also say "unavailable".
+const failurePatterns: ReadonlyArray<readonly [RegExp, ExtractorError, string]> = [
+  // YouTube distrusts the server's address. Another client or a later retry from the same address may still pass.
+  [/confirm (?:that )?you(?:'re| are) not a bot/i, 'UPSTREAM_RESTRICTED', 'bot-check'],
+  [/requiring a captcha/i, 'UPSTREAM_RESTRICTED', 'captcha'],
+  [/content isn't available, try again later|rate[- ]limited/i, 'UPSTREAM_RESTRICTED', 'rate-limited'],
+  [/(?:HTTP Error|HTTP\/\S+) 429\b/i, 'UPSTREAM_RESTRICTED', 'http-429'],
+  // The country check uses the server's address, not the visitor's.
+  [/not available from your location|not made this video available in your country|geo.?restrict/i, 'REGION_BLOCKED', 'region'],
+  [/live event will begin|premieres? in\b/i, 'UNAVAILABLE', 'upcoming'],
+  [/members[- ]only|join this channel/i, 'UNAVAILABLE', 'members-only'],
+  [/DRM protected/i, 'UNAVAILABLE', 'drm'],
+  [/private video|video is private/i, 'UNAVAILABLE', 'private'],
+  [/video unavailable|video is unavailable|has been removed|no longer available|account .* terminated/i, 'UNAVAILABLE', 'removed'],
+  [/login required|login details|\blog(?:ging)? in\b|\bsign in\b|registered users|confirm your age|age[- ]restricted/i, 'UNAVAILABLE', 'login'],
+  [/file too large|file size limit/i, 'NO_FORMAT', 'file-too-large'],
+  [/requested format is not available/i, 'NO_FORMAT', 'format-unavailable']
+]
+
+/** Maps yt-dlp's stderr to a public error code and a short internal diagnostic. */
+export function classifyFailure(stderr: string): ExtractionFailure {
+  const error = (stderr.trim().split('\n').findLast(line => line.startsWith('ERROR:')) ?? stderr).replaceAll('\u2019', "'")
+  for (const [pattern, code, diagnostic] of failurePatterns) {
+    if (pattern.test(error)) return new ExtractionFailure(code, diagnostic)
+  }
   const http = error.match(/(?:HTTP Error|HTTP\/\S+) ([45]\d{2})\b/i)?.[1]
   if (http) return new ExtractionFailure('UPSTREAM_ERROR', `http-${http}`)
   if (/certificate verify|certificate problem|self[- ]signed certificate/i.test(error)) return new ExtractionFailure('UPSTREAM_ERROR', 'certificate')
@@ -117,15 +142,7 @@ function run(executable: string, args: string[], timeout: number, signal: AbortS
       signal.removeEventListener('abort', abort)
       if (failure) return reject(failure)
       if (status === 0) return resolve(Buffer.concat(chunks).toString('utf8'))
-      if (/confirm (?:that )?you(?:'re| are) not a bot/i.test(details.replaceAll('’', "'"))) {
-        return reject(new ExtractionFailure('UPSTREAM_RESTRICTED'))
-      }
-      if (/login required|log in|logging in|sign in|private video|video is unavailable/i.test(details)) {
-        return reject(new ExtractionFailure('UNAVAILABLE'))
-      }
-      if (/file too large|file size limit/i.test(details)) return reject(new ExtractionFailure('NO_FORMAT', 'file-too-large'))
-      if (/requested format is not available/i.test(details)) return reject(new ExtractionFailure('NO_FORMAT', 'format-unavailable'))
-      reject(upstreamFailure(details))
+      reject(classifyFailure(details))
     })
   })
 }
