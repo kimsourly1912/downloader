@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { request } from 'node:http'
 import { test } from 'node:test'
 import { publicAddress, startEgressProxy, tunnelTarget } from '../container/egress-proxy.ts'
+import { classifyFailure } from '../container/extractor.ts'
 import { allowedExtractionHost, facebookUrl, maxMediaBytes, resolveVideoLink, validInfoKey, validSelection } from '../shared/extraction.ts'
 import { chooseFormats } from '../shared/video-formats.ts'
 
@@ -124,4 +125,37 @@ test('accepts videos up to two hours and only offers qualities that fit the file
   const estimated = chooseFormats({ ...source(36 * 60), formats: [format('134', 360, 95_000_000),
     { ...format('137', 1080, undefined), approxBytes: 870_000_000 }, { ...format('136', 720, undefined), approxBytes: 280_000_000 }, audio] })
   assert.deepEqual(estimated.map(choice => [choice.resolution.height, choice.sizeBytes]), [[720, null], [360, 95_000_000 + audio.sizeBytes]])
+})
+
+test('classifies yt-dlp failures by their final error line', () => {
+  const hint = 'Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ  for how to manually pass cookies'
+  const cases = [
+    [`ERROR: [youtube] abcdefghijk: Sign in to confirm you\u2019re not a bot. ${hint}`, 'UPSTREAM_RESTRICTED', 'bot-check'],
+    ['ERROR: [youtube] abcdefghijk: Please complete the challenge. YouTube is requiring a captcha challenge before playback', 'UPSTREAM_RESTRICTED', 'captcha'],
+    ["ERROR: [youtube] abcdefghijk: This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour.", 'UPSTREAM_RESTRICTED', 'rate-limited'],
+    ['ERROR: [tiktok] 123: Unable to download webpage: HTTP Error 429: Too Many Requests', 'UPSTREAM_RESTRICTED', 'http-429'],
+    ['ERROR: [youtube] abcdefghijk: The uploader has not made this video available in your country', 'REGION_BLOCKED', 'region'],
+    ['ERROR: [youtube] abcdefghijk: This video is not available from your location due to geo restriction', 'REGION_BLOCKED', 'region'],
+    ['ERROR: [youtube] abcdefghijk: This live event will begin in 3 hours.', 'UNAVAILABLE', 'upcoming'],
+    ['ERROR: [youtube] abcdefghijk: Premieres in 10 hours', 'UNAVAILABLE', 'upcoming'],
+    ['ERROR: [youtube] abcdefghijk: Join this channel to get access to members-only content like this video.', 'UNAVAILABLE', 'members-only'],
+    ['ERROR: [youtube] abcdefghijk: This video is DRM protected', 'UNAVAILABLE', 'drm'],
+    [`ERROR: [youtube] abcdefghijk: Private video. Sign in if you've been granted access to this video. ${hint}`, 'UNAVAILABLE', 'private'],
+    ['ERROR: [youtube] abcdefghijk: Video unavailable. This video has been removed by the uploader', 'UNAVAILABLE', 'removed'],
+    ['ERROR: [youtube] abcdefghijk: Video unavailable. This video is no longer available because the YouTube account associated with this video has been terminated.', 'UNAVAILABLE', 'removed'],
+    [`ERROR: [youtube] abcdefghijk: Sign in to confirm your age. This video may be inappropriate for some users. ${hint}`, 'UNAVAILABLE', 'login'],
+    ['ERROR: [facebook] 1: Login required', 'UNAVAILABLE', 'login'],
+    ['ERROR: unable to write data: [Errno 27] File too large', 'NO_FORMAT', 'file-too-large'],
+    ['ERROR: [youtube] abcdefghijk: Requested format is not available. Use --list-formats for a list of available formats', 'NO_FORMAT', 'format-unavailable'],
+    ['ERROR: [youtube] abcdefghijk: Unable to download API page: HTTP Error 403: Forbidden', 'UPSTREAM_ERROR', 'http-403'],
+    ['ERROR: [tiktok] 123: Unable to extract universal data for rehydration', 'UPSTREAM_ERROR', 'unexpected-content'],
+    ['ERROR: [youtube] abcdefghijk: catalog in an unknown state', 'UPSTREAM_ERROR', 'unknown']
+  ]
+  for (const [stderr, code, diagnostic] of cases) {
+    const failure = classifyFailure(stderr)
+    assert.deepEqual([failure.code, failure.diagnostic], [code, diagnostic], stderr)
+  }
+  // A warning about a skipped client must not decide the result.
+  const warned = classifyFailure('WARNING: [youtube] abcdefghijk: Sign in to confirm your age for client tv\nERROR: [youtube] abcdefghijk: Unable to download API page: HTTP Error 503')
+  assert.deepEqual([warned.code, warned.diagnostic], ['UPSTREAM_ERROR', 'http-503'])
 })

@@ -157,9 +157,9 @@ export interface MediaTicket extends MediaChoice {
   infoKey?: string
 }
 
-export type ExtractorError = 'INVALID_LINK' | 'BUSY' | 'EXPIRED' | 'UNAVAILABLE' | 'NO_FORMAT' | 'TOO_LONG' | 'TOOL_UNAVAILABLE' | 'UPSTREAM_TIMEOUT' | 'UPSTREAM_ERROR' | 'UPSTREAM_RESTRICTED'
+export type ExtractorError = 'INVALID_LINK' | 'BUSY' | 'EXPIRED' | 'UNAVAILABLE' | 'NO_FORMAT' | 'TOO_LONG' | 'TOOL_UNAVAILABLE' | 'UPSTREAM_TIMEOUT' | 'UPSTREAM_ERROR' | 'UPSTREAM_RESTRICTED' | 'REGION_BLOCKED'
 
-export const extractorDiagnostic = /^(?:http-[45]\d{2}|network-timeout|certificate|tls|connection|challenge|unexpected-content|unknown|client-fallback|aborted|deadline|output-limit|spawn|file-too-large|format-unavailable|missing-file|media-check|internal|transport)$/
+export const extractorDiagnostic = /^(?:http-[45]\d{2}|network-timeout|certificate|tls|connection|challenge|unexpected-content|unknown|client-fallback|aborted|deadline|output-limit|spawn|file-too-large|format-unavailable|missing-file|media-check|internal|transport|bot-check|captcha|rate-limited|region|upcoming|members-only|drm|private|removed|login)$/
 
 export interface InspectionTiming {
   cache: 'hit' | 'miss' | 'shared'

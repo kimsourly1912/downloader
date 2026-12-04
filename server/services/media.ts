@@ -7,12 +7,13 @@ const messages: Record<ExtractorError, readonly [number, string]> = {
   INVALID_LINK: [400, invalidLinkMessage],
   BUSY: [429, 'Too many requests. Try again in a moment.'],
   EXPIRED: [410, 'These download options expired. Check the link again.'],
-  UNAVAILABLE: [422, 'This video is unavailable without signing in. Try a public video.'],
+  UNAVAILABLE: [422, "This video can't be downloaded. It may be private, age-restricted, members-only, removed, or live."],
   NO_FORMAT: [422, 'This quality is unavailable. Check the link again or try another quality.'],
   TOO_LONG: [422, 'Choose a video no longer than 2 hours.'],
   TOOL_UNAVAILABLE: [503, 'The download service is unavailable right now.'],
   UPSTREAM_TIMEOUT: [504, 'The video platform took too long to respond. Try again.'],
-  UPSTREAM_RESTRICTED: [503, 'The video platform asked our server to sign in. Try another public link.'],
+  UPSTREAM_RESTRICTED: [503, 'The video platform is blocking our server right now. Try again later or try another link.'],
+  REGION_BLOCKED: [422, "This video isn't available in our server's region. Try another video."],
   UPSTREAM_ERROR: [502, "We couldn't load this video right now. Try again."]
 }
 
