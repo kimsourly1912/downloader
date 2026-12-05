@@ -6,7 +6,7 @@ export default defineNuxtConfig({
   icon: {
     clientBundle: {
       icons: ['lucide:arrow-down-to-line', 'lucide:arrow-right', 'lucide:circle-alert', 'lucide:download',
-        'lucide:film', 'lucide:link', 'lucide:loader-circle', 'lucide:play']
+        'lucide:film', 'lucide:link', 'lucide:loader-circle', 'lucide:play', 'lucide:x']
     }
   },
   app: {

@@ -178,7 +178,10 @@ async function download(quality: DownloadQuality) {
           {{ inspecting ? 'Checking link…' : 'Check video' }}
           <UIcon v-if="!inspecting" name="i-lucide-arrow-right" aria-hidden="true" />
         </UButton>
-        <p id="link-help" class="help-text">Copy a public video link from Facebook, YouTube, or TikTok.</p>
+        <p id="link-help" class="help-text">
+          Copy a public video link from Facebook, YouTube, or TikTok.
+          YouTube only? Try <NuxtLink to="/lite" class="text-link">YouTube Lite</NuxtLink>.
+        </p>
       </form>
 
       <div v-if="error" role="alert" class="notice error-notice">

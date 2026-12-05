@@ -195,6 +195,19 @@ body {
 .error-notice > span:first-child { flex: none; }
 .status-notice { color: var(--green); }
 
+.text-link { color: var(--green); font-weight: 650; }
+.header-link { display: inline-flex; text-decoration: none; }
+.header-link:hover { border-color: #c9d1c7; color: var(--ink); }
+.header-link:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+
+.lite-note { margin: .9rem 0 0; color: var(--muted); font-size: .8rem; line-height: 1.55; }
+.lite-frame { display: grid; place-items: center; min-height: 4.5rem; }
+.lite-frame > * { grid-area: 1 / 1; }
+/* loader.to documents a 230 × 60 button. The frame shows nothing outside it. */
+.lite-frame iframe { width: 230px; max-width: 100%; height: 60px; border: 0; overflow: hidden; }
+.lite-frame-loading { display: inline-flex; align-items: center; gap: .45rem; margin: 0; color: var(--muted); font-size: .84rem; }
+.lite-frame-loading > span { animation: spin 1s linear infinite; }
+
 @media (max-width: 740px) {
   .site-header-inner, .workspace { width: min(100% - 2rem, 33rem); }
   .site-header-inner { min-height: 4.05rem; }
@@ -206,4 +219,5 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .empty-icon-checking > span { animation: none; }
+  .lite-frame-loading > span { animation: none; }
 }
