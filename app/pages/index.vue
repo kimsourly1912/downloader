@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { invalidLinkMessage, videoFilename } from '#shared/extraction'
 import { platformNames } from '#shared/types/media'
-import type { DownloadQuality, InspectedVideo } from '#shared/types/media'
+import type { DownloadProgress, DownloadQuality, InspectedVideo } from '#shared/types/media'
 
 const link = ref('')
 const field = ref<HTMLInputElement>()
@@ -13,8 +13,6 @@ const status = ref('')
 const thumbnailFailed = ref(false)
 let inspection: AbortController | undefined
 let transfer: AbortController | undefined
-
-const interruptedDownloadMessage = 'The download was interrupted on your device. Try again, or turn off download-manager extensions for this site.'
 
 watch(link, () => {
   inspection?.abort()
@@ -90,6 +88,28 @@ function durationLabel(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+function megabytes(bytes: number) {
+  return (bytes / 1_048_576).toFixed(bytes < 10_485_760 ? 1 : 0)
+}
+
+function progressLabel(quality: DownloadQuality, progress: DownloadProgress) {
+  if (progress.state === 'ready') return 'Download sent to your browser.'
+  const { downloadedBytes, totalBytes } = progress
+  const label = `Preparing ${qualityLabel(quality)} download…`
+  if (!downloadedBytes) return label
+  if (!totalBytes) return `${label} ${megabytes(downloadedBytes)} MB`
+  if (downloadedBytes >= totalBytes) return `Finishing ${qualityLabel(quality)} download…`
+  return `${label} ${Math.floor(downloadedBytes / totalBytes * 100)}% (${megabytes(downloadedBytes)} of ${megabytes(totalBytes)} MB)`
+}
+
+const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const timer = window.setTimeout(resolve, ms)
+  signal.addEventListener('abort', () => { window.clearTimeout(timer); reject(signal.reason) }, { once: true })
+})
+
+// The server prepares the file first and reports progress, so a long video shows how far it got instead of waiting
+// silently. The finished file goes to the browser's own downloader, which saves it to disk as it arrives instead of
+// holding the whole video in the page's memory.
 async function download(quality: DownloadQuality) {
   if (downloading.value) return
   const current = new AbortController()
@@ -98,32 +118,29 @@ async function download(quality: DownloadQuality) {
   error.value = ''
   status.value = `Preparing ${qualityLabel(quality)} download…`
   try {
-    const response = await fetch(`/api/downloads/${quality.id}`, { signal: current.signal })
-    if (!response.ok) {
-      const body: unknown = await response.json().catch(() => null)
-      throw new Error(errorMessage(body, 'We couldn’t download this quality. Try again.'))
+    let progress = await $fetch<DownloadProgress>(`/api/downloads/${quality.id}/prepare`, { method: 'POST', signal: current.signal })
+    while (progress.state === 'preparing') {
+      status.value = progressLabel(quality, progress)
+      await wait(2000, current.signal)
+      // A dropped connection during a long wait is retried. An answer from the server, such as a failure, is not.
+      progress = await $fetch<DownloadProgress>(`/api/downloads/${quality.id}/progress`, {
+        signal: current.signal, retry: 3, retryDelay: 2000, retryStatusCodes: []
+      })
     }
-    const file = await response.blob()
-    const url = URL.createObjectURL(file)
     const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || videoFilename(video.value?.platform)
+    anchor.href = `/api/downloads/${quality.id}`
+    anchor.download = videoFilename(video.value?.platform)
     document.body.append(anchor)
     anchor.click()
     anchor.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-    status.value = 'Download sent to your browser.'
+    status.value = progressLabel(quality, progress)
   } catch (cause) {
     if (!current.signal.aborted) {
       status.value = ''
-      // Browsers reject fetch() and blob() with a TypeError when the connection fails or is cancelled
-      // on the visitor's device, for example by a download-manager extension or antivirus.
-      if (cause instanceof TypeError) error.value = interruptedDownloadMessage
-      else if (cause instanceof Error) error.value = cause.message
-      else error.value = 'We couldn’t download this quality. Try again.'
+      error.value = errorMessage(cause, 'We couldn’t download this quality. Try again.')
     }
   } finally {
-    downloading.value = undefined
+    if (transfer === current) downloading.value = undefined
   }
 }
 </script>

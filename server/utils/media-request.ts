@@ -2,6 +2,7 @@ import type { H3Event } from 'h3'
 import type { ExtractorBinding } from '#shared/extraction'
 import { MediaFailure } from '../services/media'
 import { containerExtractor } from '../services/video-extractor'
+import type { ExtractorOptions } from '../services/video-extractor'
 
 export function mediaRequest(event: H3Event) {
   const context = (event.context.cloudflare ?? event.context._platform?.cloudflare) as {
@@ -9,8 +10,8 @@ export function mediaRequest(event: H3Event) {
   } | undefined
   return {
     signal: context?.request?.signal ?? new AbortController().signal,
-    extractor: () => containerExtractor(context?.env?.DOWNLOADER?.getByName('beta'),
-      context?.request?.headers.get('CF-Connecting-IP') || 'unknown')
+    extractor: (options?: ExtractorOptions) => containerExtractor(context?.env?.DOWNLOADER?.getByName('beta'),
+      context?.request?.headers.get('CF-Connecting-IP') || 'unknown', options)
   }
 }
 

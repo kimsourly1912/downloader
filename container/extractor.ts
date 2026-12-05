@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -111,7 +110,17 @@ function savedInfo(ticket: MediaTicket) {
   return entry && entry.url === ticket.url && entry.expiresAt > Date.now() ? entry.json : undefined
 }
 
-function run(executable: string, args: string[], timeout: number, signal: AbortSignal, limitFile = false) {
+interface RunOptions {
+  timeout: number
+  signal: AbortSignal
+  /** Applies the media file-size limit to everything the process writes. */
+  limitFile?: boolean
+  /** Receives each stdout line instead of collecting stdout, for long runs that report progress. */
+  onLine?: (line: string) => void
+}
+
+function run(executable: string, args: string[], options: RunOptions) {
+  const { timeout, signal, limitFile = false, onLine } = options
   return new Promise<string>((resolve, reject) => {
     if (signal.aborted) return reject(new ExtractionFailure('UPSTREAM_ERROR'))
     const command = limitFile ? 'prlimit' : executable
@@ -119,6 +128,7 @@ function run(executable: string, args: string[], timeout: number, signal: AbortS
     const child = spawn(command, parameters, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const chunks: Buffer[] = []
     let length = 0
+    let partialLine = ''
     let details = ''
     let failure: ExtractionFailure | undefined
     const stop = (code: ExtractorError, diagnostic: string) => {
@@ -131,6 +141,13 @@ function run(executable: string, args: string[], timeout: number, signal: AbortS
     signal.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => stop('UPSTREAM_TIMEOUT', 'deadline'), timeout)
     child.stdout.on('data', (chunk: Buffer) => {
+      if (onLine) {
+        const lines = (partialLine + chunk.toString()).split('\n')
+        // Keep only a bounded tail of an unfinished line, so a run without newlines cannot grow memory.
+        partialLine = (lines.pop() ?? '').slice(-1024)
+        for (const line of lines) onLine(line)
+        return
+      }
       length += chunk.length
       if (length > 2 * 1024 * 1024) stop('UPSTREAM_ERROR', 'output-limit')
       else chunks.push(chunk)
@@ -197,7 +214,7 @@ const fastYoutubeArgs = ['--extractor-args', 'youtube:player_client=visionos']
 
 async function extract(link: VideoLink, runtime: ExtractorRuntime, signal: AbortSignal, extraArgs: string[], timeout: number) {
   const json = await run(process.env.YTDLP_BIN || 'yt-dlp', [...extractorArgs(link.platform, runtime), ...extraArgs,
-    '--dump-single-json', '--skip-download', '--', link.url], timeout, signal)
+    '--dump-single-json', '--skip-download', '--', link.url], { timeout, signal })
   return { json, source: metadata(json, link.platform) }
 }
 
@@ -218,7 +235,33 @@ export async function inspect(link: VideoLink, runtime: ExtractorRuntime, signal
   return { source, clientFallback }
 }
 
-export async function download(ticket: MediaTicket, platform: VideoPlatform, runtime: ExtractorRuntime, signal: AbortSignal) {
+export interface DownloadOptions {
+  signal: AbortSignal
+  /** How long yt-dlp may take to fetch and merge the tracks. */
+  timeout: number
+  /** Receives the bytes fetched so far, summed over the video and audio tracks. */
+  onProgress?: (downloadedBytes: number) => void
+}
+
+// yt-dlp prints one line per second in this shape. The format ID tells the video and audio tracks apart, because
+// each track's byte count starts again at zero.
+const progressTemplate = 'download:downloader-progress %(info.format_id)s %(progress.downloaded_bytes)s'
+const progressLine = /^downloader-progress (\S{1,100}) (\d{1,15})$/
+
+function progressReporter(onProgress: (downloadedBytes: number) => void) {
+  const tracks = new Map<string, number>()
+  return (line: string) => {
+    const match = progressLine.exec(line.trim())
+    if (!match) return
+    tracks.set(match[1]!, Number(match[2]))
+    let total = 0
+    for (const bytes of tracks.values()) total += bytes
+    onProgress(total)
+  }
+}
+
+export async function download(ticket: MediaTicket, platform: VideoPlatform, runtime: ExtractorRuntime, options: DownloadOptions) {
+  const { signal, timeout, onProgress } = options
   const folder = await mkdtemp(join(tmpdir(), 'downloader-'))
   const cleanup = () => rm(folder, { recursive: true, force: true })
   try {
@@ -234,12 +277,14 @@ export async function download(ticket: MediaTicket, platform: VideoPlatform, run
     }
     await run(process.env.YTDLP_BIN || 'yt-dlp', [...extractorArgs(platform, runtime), '--downloader', 'native', '--fixup', 'never',
       '--max-filesize', String(maxMediaBytes), '--match-filters', `duration <=? ${maxVideoSeconds} & !is_live`,
-      '--format', selection, '--merge-output-format', 'mp4', '--output', template, ...source], 10 * 60_000, signal, true)
+      '--format', selection, '--merge-output-format', 'mp4', '--output', template,
+      ...(onProgress ? ['--newline', '--progress-delta', '1', '--progress-template', progressTemplate] : []), ...source],
+    { timeout, signal, limitFile: true, onLine: onProgress && progressReporter(onProgress) })
     const path = join(folder, 'video.mp4')
     const file = await stat(path).catch(() => null)
     if (!file?.isFile() || file.size <= 0 || file.size > maxMediaBytes) throw new ExtractionFailure('NO_FORMAT', 'missing-file')
     const probe = JSON.parse(await run('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov', '-of', 'json', '-show_entries',
-      'stream=codec_type,codec_name,width,height:format=duration', path], 12_000, signal)) as {
+      'stream=codec_type,codec_name,width,height:format=duration', path], { timeout: 12_000, signal })) as {
       streams: Array<{ codec_type: string, codec_name: string, width?: number, height?: number }>
       format: { duration?: string }
     }
@@ -252,9 +297,8 @@ export async function download(ticket: MediaTicket, platform: VideoPlatform, run
     if (ticket.resolution && (ticket.resolution.width !== video.width || ticket.resolution.height !== video.height)) {
       throw new ExtractionFailure('NO_FORMAT', 'media-check')
     }
-    const stream = createReadStream(path, { signal })
-    stream.once('close', () => { void cleanup().catch(() => {}) })
-    return { stream, size: file.size }
+    // The caller streams the checked file and must call `cleanup` when it no longer needs it.
+    return { path, size: file.size, cleanup }
   } catch (error) {
     await cleanup().catch(() => {})
     throw error

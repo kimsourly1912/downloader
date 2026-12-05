@@ -89,6 +89,11 @@ export function validSelection(value: unknown): value is string {
   return tracks.length <= 2 && tracks.every(track => formatId.test(track))
 }
 
+/** Checks a public download ticket ID, which also names the ticket's download job in the container. */
+export function validTicketId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(value)
+}
+
 /** Checks the opaque container key for a saved inspection result. */
 export function validInfoKey(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/.test(value)
@@ -158,6 +163,12 @@ export interface MediaTicket extends MediaChoice {
 }
 
 export type ExtractorError = 'INVALID_LINK' | 'BUSY' | 'EXPIRED' | 'UNAVAILABLE' | 'NO_FORMAT' | 'TOO_LONG' | 'TOOL_UNAVAILABLE' | 'UPSTREAM_TIMEOUT' | 'UPSTREAM_ERROR' | 'UPSTREAM_RESTRICTED' | 'REGION_BLOCKED'
+
+/** A background download job's state, as the container reports it to the Worker. */
+export type JobStatus =
+  | { state: 'preparing', downloadedBytes: number, totalBytes: number | null }
+  | { state: 'ready', sizeBytes: number }
+  | { state: 'failed', code: ExtractorError, diagnostic?: string, platform: VideoPlatform }
 
 export const extractorDiagnostic = /^(?:http-[45]\d{2}|network-timeout|certificate|tls|connection|challenge|unexpected-content|unknown|client-fallback|aborted|deadline|output-limit|spawn|file-too-large|format-unavailable|missing-file|media-check|internal|transport|bot-check|captcha|rate-limited|region|upcoming|members-only|drm|private|removed|login)$/
 

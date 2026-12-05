@@ -1,6 +1,7 @@
 import { resolveVideoLink, validInfoKey } from '#shared/extraction'
-import type { ExtractorBinding, InspectionResult, MediaTicket, SourceVideo } from '#shared/extraction'
-import type { VideoPlatform } from '#shared/types/media'
+import type { ExtractorBinding, InspectionResult, JobStatus, MediaTicket, SourceVideo } from '#shared/extraction'
+import { platformNames } from '#shared/types/media'
+import type { DownloadProgress, VideoPlatform } from '#shared/types/media'
 import { chooseFormats } from '#shared/video-formats'
 import { streamFacebookMp4 } from './facebook-cdn'
 import { extractorFailure, MediaFailure } from './media'
@@ -8,23 +9,54 @@ import { extractorFailure, MediaFailure } from './media'
 export interface VideoExtractor {
   inspect(url: string, signal: AbortSignal): Promise<InspectionResult>
   remember(tickets: MediaTicket[]): Promise<string[]>
+  /** Starts preparing the ticket's file in the background, or reports the job that already exists. */
+  prepare(id: string, signal: AbortSignal): Promise<DownloadProgress>
+  /** Reports a started job. Throws the job's failure, or `EXPIRED` when no job exists. */
+  progress(id: string, signal: AbortSignal): Promise<DownloadProgress>
   download(id: string, signal: AbortSignal): Promise<{ response: Response, platform: VideoPlatform }>
 }
 
-export async function containerExtractor(binding: ExtractorBinding | undefined, client: string): Promise<VideoExtractor> {
-  if (!binding) throw new MediaFailure('TOOL_UNAVAILABLE')
-  if (!await binding.consume(client)) throw new MediaFailure('BUSY')
+export interface ExtractorOptions {
+  /**
+   * Counts the request against the visitor's per-minute limit. Progress checks repeat every few seconds while a
+   * file is prepared, so they are not counted. They only read state that a counted request created.
+   */
+  rateLimited?: boolean
+}
 
-  async function invoke(path: string, body: object, signal: AbortSignal) {
-    const response = await binding!.fetch(new Request(`http://extractor.internal${path}`, {
+function publicProgress(status: JobStatus): DownloadProgress {
+  if (status.state === 'failed') {
+    const failure = extractorFailure(status.code, status.diagnostic)
+    if (status.platform in platformNames) failure.platform = status.platform
+    throw failure
+  }
+  if (status.state === 'ready') return { state: 'ready' }
+  return { state: 'preparing', downloadedBytes: status.downloadedBytes, totalBytes: status.totalBytes }
+}
+
+export async function containerExtractor(binding: ExtractorBinding | undefined, client: string,
+  options: ExtractorOptions = {}): Promise<VideoExtractor> {
+  const { rateLimited = true } = options
+  if (!binding) throw new MediaFailure('TOOL_UNAVAILABLE')
+  if (rateLimited && !await binding.consume(client)) throw new MediaFailure('BUSY')
+
+  async function invoke(path: string, body: object | null, signal: AbortSignal) {
+    const response = await binding!.fetch(new Request(`http://extractor.internal${path}`, body ? {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
-    }))
+    } : { signal }))
     if (!response.ok) {
       const failure = extractorFailure(response.headers.get('X-Downloader-Error'), response.headers.get('X-Extractor-Diagnostic'))
       await response.body?.cancel()
       throw failure
     }
     return response
+  }
+
+  async function activeTicket(id: string) {
+    const ticket = await binding!.lookup(id)
+    const link = ticket && resolveVideoLink(ticket.url)
+    if (!ticket || !link) throw new MediaFailure('EXPIRED')
+    return { ticket, platform: link.platform }
   }
 
   return {
@@ -47,16 +79,37 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
       return { video: { title: source.title, thumbnail: source.thumbnail, duration: source.duration, infoKey, choices }, timing }
     },
     remember: tickets => binding.remember(tickets),
+    async prepare(id, signal) {
+      const { ticket, platform } = await activeTicket(id)
+      // The Worker streams a Facebook CDN file itself, and checks that it can when the download starts.
+      if (ticket.mediaUrl) return { state: 'ready' }
+      try {
+        const response = await invoke(`/jobs/${id}`, ticket, signal)
+        return publicProgress(await response.json() as JobStatus)
+      } catch (error) {
+        if (error instanceof MediaFailure) error.platform = platform
+        throw error
+      }
+    },
+    async progress(id, signal) {
+      const response = await invoke(`/jobs/${id}`, null, signal)
+      return publicProgress(await response.json() as JobStatus)
+    },
     async download(id, signal) {
-      const ticket = await binding.lookup(id)
-      if (!ticket) throw new MediaFailure('EXPIRED')
-      const link = resolveVideoLink(ticket.url)
-      if (!link) throw new MediaFailure('EXPIRED')
-      const { platform } = link
+      const { ticket, platform } = await activeTicket(id)
       const direct = platform === 'facebook' ? await streamFacebookMp4(ticket, signal) : undefined
       if (direct?.response) return { response: direct.response, platform }
       signal.throwIfAborted()
       const start = performance.now()
+      // A prepared file streams at once. Without a job, for example from a page loaded before jobs existed,
+      // the container prepares the file inside this request as before.
+      const prepared = await binding.fetch(new Request(`http://extractor.internal/jobs/${id}/file`, { signal }))
+      if (prepared.ok) {
+        const headers = new Headers(prepared.headers)
+        headers.set('Server-Timing', `container;dur=${Math.round(performance.now() - start)};desc="prepared"`)
+        return { response: new Response(prepared.body, { status: prepared.status, headers }), platform }
+      }
+      await prepared.body?.cancel()
       const response = await invoke('/download', ticket, signal).catch((error: unknown) => {
         if (signal.aborted) throw error
         const failure = error instanceof MediaFailure ? error : new MediaFailure('UPSTREAM_ERROR', 'transport')

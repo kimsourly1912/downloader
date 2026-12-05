@@ -175,6 +175,13 @@ async function boundedBody(request: Request) {
 export default {
   async fetch(request, env, ctx) {
     const pathname = new URL(request.url).pathname
+    if (request.method === 'POST' && /^\/api\/downloads\/[a-f\d-]{36}\/prepare$/.test(pathname)) {
+      // Starting a download takes no body. Dropping it keeps the request small whatever the client sends.
+      const headers = new Headers(request.headers)
+      headers.delete('Content-Length')
+      headers.delete('Content-Type')
+      return nitro.fetch(new Request(request.url, { method: 'POST', headers, signal: request.signal }), env, ctx)
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       if (request.method !== 'POST' || pathname !== '/api/videos/inspect') return new Response(null, { status: 405 })
       const body = await boundedBody(request).catch(() => null)
