@@ -25,6 +25,8 @@ export default defineConfig({
     env: {
       DOWNLOADER: bindings.durableObject({ worker: workerName, exportName: 'DownloaderContainer' }),
       ASSETS: bindings.assets(),
+      // One data point per inspection or download outcome, to measure platform blocks such as YouTube's bot check.
+      EXTRACTIONS: bindings.analyticsEngineDataset({ name: 'downloader_extractions' }),
       DOWNLOADER_IDLE_MINUTES: bindings.text(process.env.DOWNLOADER_IDLE_MINUTES === '10' ? '10' : '2')
     }
   }

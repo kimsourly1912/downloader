@@ -1,24 +1,34 @@
-import { inspectVideo } from '../../services/media'
+import { inspectVideo, MediaFailure } from '../../services/media'
+import type { InspectionTiming } from '#shared/extraction'
 
 export default defineEventHandler(async (event) => {
   setResponseHeader(event, 'Cache-Control', 'no-store')
+  let timing: InspectionTiming | undefined
   try {
     const { signal, extractor } = mediaRequest(event)
     const url = await readLink(event)
-    return await inspectVideo(url, await extractor(), signal, timing => {
-      const metrics = [`inspect_cache;desc="${timing.cache}"`]
-      if (timing.extractorMs !== undefined) {
-        const detail = timing.diagnostic ? `;desc="${timing.diagnostic}"` : ''
-        metrics.push(`platform_lookup;dur=${timing.extractorMs}${detail}`)
+    const video = await inspectVideo(url, await extractor(), signal, (result) => {
+      timing = result
+      const metrics = [`inspect_cache;desc="${result.cache}"`]
+      if (result.extractorMs !== undefined) {
+        const detail = result.diagnostic ? `;desc="${result.diagnostic}"` : ''
+        metrics.push(`platform_lookup;dur=${result.extractorMs}${detail}`)
       }
-      if (timing.containerMs !== undefined) {
-        const overhead = Math.max(0, timing.containerMs - (timing.extractorMs ?? 0))
-        const detail = timing.container ? `;desc="${timing.container}"` : ''
-        metrics.push(`${timing.extractorMs === undefined ? 'container_total' : 'container_overhead'};dur=${overhead}${detail}`)
+      if (result.containerMs !== undefined) {
+        const overhead = Math.max(0, result.containerMs - (result.extractorMs ?? 0))
+        const detail = result.container ? `;desc="${result.container}"` : ''
+        metrics.push(`${result.extractorMs === undefined ? 'container_total' : 'container_overhead'};dur=${overhead}${detail}`)
       }
       setResponseHeader(event, 'Server-Timing', metrics.join(', '))
     })
+    recordExtraction(event, { platform: video.platform, operation: 'inspect', outcome: 'ok', ...timing })
+    return video
   } catch (error) {
+    // Only failures after the link resolved say anything about the platform. Invalid links and rate limits do not.
+    if (error instanceof MediaFailure && error.platform) {
+      recordExtraction(event, { platform: error.platform, operation: 'inspect', outcome: error.code,
+        ...timing, diagnostic: timing?.diagnostic ?? error.diagnostic })
+    }
     throw mediaHttpError(error)
   }
 })

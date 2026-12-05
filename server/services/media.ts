@@ -1,6 +1,6 @@
 import { extractorDiagnostic, invalidLinkMessage, resolveVideoLink } from '#shared/extraction'
 import type { ExtractorError, InspectionTiming } from '#shared/extraction'
-import type { InspectedVideo } from '#shared/types/media'
+import type { InspectedVideo, VideoPlatform } from '#shared/types/media'
 import type { VideoExtractor } from './video-extractor'
 
 const messages: Record<ExtractorError, readonly [number, string]> = {
@@ -23,6 +23,8 @@ export class MediaFailure extends Error {
   readonly diagnostic?: string
   /** How long the container worked before failing, when known. */
   containerMs?: number
+  /** The link's platform, when the failure happened after the link was resolved. */
+  platform?: VideoPlatform
   constructor(readonly code: ExtractorError, diagnostic?: string) {
     const [status, message] = messages[code]
     super(message)
@@ -40,9 +42,16 @@ export async function inspectVideo(input: unknown, extractor: VideoExtractor, si
   const link = resolveVideoLink(input)
   if (!link) throw new MediaFailure('INVALID_LINK')
   const { platform, url } = link
-  const result = await extractor.inspect(url, signal)
+  const result = await extractor.inspect(url, signal).catch((error: unknown) => {
+    if (error instanceof MediaFailure) error.platform = platform
+    throw error
+  })
   onTiming(result.timing)
-  if ('failure' in result) throw extractorFailure(result.failure)
+  if ('failure' in result) {
+    const failure = extractorFailure(result.failure, result.timing.diagnostic)
+    failure.platform = platform
+    throw failure
+  }
   const { choices, infoKey, ...source } = result.video
   const ids = await extractor.remember(choices.map(choice => ({ ...choice, url, infoKey })))
   return {

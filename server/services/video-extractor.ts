@@ -62,6 +62,7 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
         const failure = error instanceof MediaFailure ? error : new MediaFailure('UPSTREAM_ERROR', 'transport')
         if (!(error instanceof MediaFailure)) console.error('Downloader container download failed', error instanceof Error ? error.name : 'UnknownError')
         failure.containerMs = Math.round(performance.now() - start)
+        failure.platform = platform
         throw failure
       })
       const headers = new Headers(response.headers)
