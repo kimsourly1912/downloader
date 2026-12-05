@@ -1,4 +1,4 @@
-name: Nuxt Worker and media container
+name: Nuxt Worker and extractor image
 
 on:
   pull_request:
@@ -25,11 +25,14 @@ jobs:
       - run: npm run lint && npm run typecheck && npm test
       - run: npm run build:cloudflare
       - run: npm run test:runtime
+      - name: Check the VPS compose file
+        run: TUNNEL_TOKEN=ci docker compose config --quiet
       - name: Verify the native extractor image
         run: |
           docker build -t downloader-extractor .
           test "$(docker run --rm --network none --entrypoint yt-dlp downloader-extractor --version)" = 2026.11.23
-          container_id=$(docker run -d --network none downloader-extractor)
+          # The same hardening as compose.yaml on the VPS.
+          container_id=$(docker run -d --network none --cap-drop ALL --security-opt no-new-privileges:true downloader-extractor)
           trap 'docker rm -f "$container_id" >/dev/null' EXIT
           if ! docker exec "$container_id" curl --silent --show-error --fail --retry 8 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/; then
             docker logs "$container_id"

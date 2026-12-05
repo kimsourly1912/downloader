@@ -1,24 +1,26 @@
 # Deploy Downloader on Cloudflare
 
-Nuxt and Nitro run as a public Worker. The single Basic container starts when a valid media request needs extraction and sleeps after two idle minutes by default. Set the repository Actions variable `DOWNLOADER_IDLE_MINUTES` to `10` and redeploy to restore the longer timeout. The app streams bounded MP4 files without an R2 bucket.
+Nuxt and Nitro run as a public Worker. The native extractor runs on a VPS, and the Worker reaches it privately through a Workers VPC service over Cloudflare Tunnel. Set up the VPS first with [VPS setup](vps-extractor.md). The app streams bounded MP4 files without an R2 bucket.
 
 The public app uses `downloader.angder.app`. Cloudflare creates its DNS record and certificate when the Worker domain is attached.
 
 ## Deployment prerequisites
 
 - Workers Paid on the account that manages the `angder.app` zone.
-- Workers Scripts Write and Workers Containers Write for the deployment credential, with access to the domain's zone.
-- Node.js 24 and a Docker engine for local deploys. GitHub Actions provides these for the repository deployment workflow.
+- Workers Scripts Write for the deployment credential, with access to the domain's zone, and permission to bind Workers VPC services (the **Connectivity Directory Bind** role).
+- The Workers VPC service ID for the extractor, from [VPS setup](vps-extractor.md).
+- Node.js 24 for local deploys. The Worker build no longer needs Docker. GitHub Actions provides Node.js for the repository deployment workflow.
 
 ## GitHub Actions or local deployment
 
-For GitHub Actions, add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository Actions secrets. Start **Deploy Downloader** from `main`. Changes to the deployment workflow, Cloudflare configuration, or media API routes on `main` also start a deploy. The deployment checks that the homepage responds without credentials and the API rejects unsupported links.
+For GitHub Actions, add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository Actions secrets, and the VPC service ID as the repository Actions variable `EXTRACTOR_VPC_SERVICE_ID`. The deployment stops when the variable is missing. Start **Deploy Downloader** from `main`. Changes to the deployment workflow, Cloudflare configuration, or media API routes on `main` also start a deploy. The deployment checks that the homepage responds without credentials and the API rejects unsupported links.
 
-For a local deployment, run these commands from the repository root with Docker running. Authenticate with Cloudflare using the browser flow.
+For a local deployment, run these commands from the repository root. Authenticate with Cloudflare using the browser flow.
 
 ```powershell
 npm ci
 npx cf auth login
+$env:EXTRACTOR_VPC_SERVICE_ID = '<vpc-service-id>'
 npm run build:cloudflare
 npm run deploy:cloudflare
 ```
@@ -38,7 +40,7 @@ The Worker writes one Workers Analytics Engine data point to the `downloader_ext
 | `blob3` | `ok` or the public error code |
 | `blob4` | Diagnostic, or empty |
 | `blob5` | Inspection cache: `hit`, `miss`, or `shared` |
-| `blob6` | Container: `warm` or `cold`, when known |
+| `blob6` | Container: `warm` or `cold`. Empty since the extractor moved to a VPS, which has no cold starts. |
 | `double1`, `double2` | Extractor and container milliseconds, or `-1` when unknown |
 
 Query it with an API token that has **Account Analytics Read**. Use `SUM(_sample_interval)` rather than `COUNT()`, because Analytics Engine may sample.

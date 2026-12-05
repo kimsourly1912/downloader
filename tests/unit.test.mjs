@@ -116,7 +116,8 @@ test('accepts videos up to two hours and only offers qualities that fit the file
     width: height * 16 / 9, height, sizeBytes })
   const audio = { id: '140', ext: 'm4a', protocol: 'https', videoCodec: 'none', audioCodec: 'mp4a.40.2', sizeBytes: 100 * 1024 * 1024 }
   const source = duration => ({ title: 'Long video', duration, thumbnail: null, live: false, formats: [
-    format('134', 360, 300 * 1024 * 1024), format('136', 720, 900 * 1024 * 1024), audio] })
+    // With its audio track, the 720p format is just over the file limit.
+    format('134', 360, 300 * 1024 * 1024), format('136', 720, maxMediaBytes - audio.sizeBytes + 1), audio] })
   const choices = chooseFormats(source(2 * 60 * 60))
   assert.deepEqual(choices.map(choice => [choice.selection, choice.resolution.height]), [['134+140', 360]])
   assert.ok(choices[0].sizeBytes <= maxMediaBytes)
@@ -124,7 +125,7 @@ test('accepts videos up to two hours and only offers qualities that fit the file
 
   // A format with only an estimated size is dropped when the estimate is over the limit, and the estimate is never shown.
   const estimated = chooseFormats({ ...source(36 * 60), formats: [format('134', 360, 95_000_000),
-    { ...format('137', 1080, undefined), approxBytes: 870_000_000 }, { ...format('136', 720, undefined), approxBytes: 280_000_000 }, audio] })
+    { ...format('137', 1080, undefined), approxBytes: maxMediaBytes }, { ...format('136', 720, undefined), approxBytes: 280_000_000 }, audio] })
   assert.deepEqual(estimated.map(choice => [choice.resolution.height, choice.sizeBytes]), [[720, null], [360, 95_000_000 + audio.sizeBytes]])
 })
 
