@@ -65,7 +65,21 @@ Check that both services are running and the tunnel shows **Healthy** in the das
 docker compose ps && docker compose logs --tail 20 tunnel
 ```
 
-## 5. Create the Workers VPC service
+## 5. Test real links on the VPS
+
+Before connecting the Worker, check that YouTube, TikTok, and Facebook accept the VPS address. This runs each link through the running extractor exactly as the Worker would, through the egress allowlist, and downloads the smallest quality:
+
+```bash
+docker compose exec extractor node container/check-link.ts '<video link>'
+```
+
+A passing link prints `inspect ok` and `download ok`. A failure prints the same code and diagnostic the app would show, for example `UPSTREAM_RESTRICTED (bot-check)` when YouTube blocks the server. The output never includes the link, so you can share it.
+
+Run it for a regular YouTube video, a YouTube Short, a TikTok video, and a Facebook video or Reel. Repeat a few times over a day, because blocks often start only after repeated requests. Add `--largest` once per platform to time the biggest quality, close to the 1.5 GiB limit if you can, and note the Mbps it reports.
+
+Don't continue to the next steps until YouTube passes. If it's blocked, stop and decide on a fallback (another provider or a residential proxy) first.
+
+## 6. Create the Workers VPC service
 
 1. Open **Workers VPC** (under Workers & Pages) and create a VPC service of type **HTTP**.
 2. Choose the `downloader-extractor` tunnel.
@@ -74,13 +88,13 @@ docker compose ps && docker compose logs --tail 20 tunnel
 
 Creating the service needs the **Connectivity Directory Admin** role. The deploy credential needs **Connectivity Directory Bind**.
 
-## 6. Deploy the Worker
+## 7. Deploy the Worker
 
 Set the repository Actions variable `EXTRACTOR_VPC_SERVICE_ID` to the service ID, then run **Deploy Downloader** from `main`. See the [deployment guide](cloudflare-beta.md). The first deploy also renames the Durable Object from `DownloaderContainer` to `DownloaderState`, keeping its stored tickets.
 
 Then run the hosted checks in [release checks](release-checks.md). Run the real-link checks for YouTube, TikTok, and Facebook before announcing the change, because the VPS address hasn't been tested with those platforms yet.
 
-## 7. Remove the old container
+## 8. Remove the old container
 
 After a week of stable running, delete the old `downloader-beta` container application in **Workers & Pages → Containers**. Until then, a rollback can still use it. See the rollback note in [the decision record](decisions/0001-run-extractor-on-vps.md#consequences). Also check the second Cloudflare account for old `downloader` and `downloader-beta` Workers that may still run containers.
 
