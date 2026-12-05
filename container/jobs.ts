@@ -11,10 +11,13 @@ import type { ExtractorRuntime } from './extractor.ts'
 // A job holds one of the container's download slots from start until its file is removed, because the tracks and
 // the merged file take disk space the whole time.
 
-/** How many jobs may prepare or hold a finished file at once. Two jobs fit the Basic instance's 4 GB disk. */
-export const maxJobs = 2
-/** How long yt-dlp may take to fetch and merge one file. */
-const prepareTimeout = 20 * 60_000
+/**
+ * How many jobs may prepare or hold a finished file at once. A job holds up to about twice the file limit while the
+ * tracks and the merged file coexist, so four jobs need about 12 GiB of the VPS disk.
+ */
+export const maxJobs = 4
+/** How long yt-dlp may take to fetch and merge one file. A 1.5 GiB file needs about 5 Mbps from the platform. */
+const prepareTimeout = 40 * 60_000
 /** A preparing job stops when the page has not asked about it for this long, for example after the tab closed. */
 const abandonAfter = 45_000
 /** A finished file that nobody fetched is removed this long after it became ready. */

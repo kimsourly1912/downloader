@@ -4,10 +4,12 @@ import { once } from 'node:events'
 import { chmod, copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
+import { maxJobs } from '../container/jobs.ts'
 
 async function setup(t, live) {
   const temp = await mkdtemp(join(tmpdir(), 'downloader-runtime-'))
@@ -44,23 +46,14 @@ async function setup(t, live) {
   }
 
   const bundle = await build({ entryPoints: ['cloudflare/worker.ts'], bundle: true, write: false, format: 'esm',
-    platform: 'neutral', external: ['cloudflare:*', 'node:*'], logLevel: 'silent', plugins: [{ name: 'container-binding',
-      setup(plugin) {
-        // Workerd runs the production Worker and Durable Object. Substitute only the SDK's VM transport.
-        plugin.onResolve({ filter: /^@cloudflare\/containers$/ }, () => ({ path: 'container-binding', namespace: 'test' }))
-        plugin.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
-          import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-          export class Container extends DurableObject { fetch(request) { return this.env.EXTRACTOR.fetch(request) } }
-          export class ContainerProxy extends WorkerEntrypoint {}` }))
-      }
-    }] })
+    platform: 'neutral', external: ['cloudflare:*', 'node:*'], logLevel: 'silent' })
   const fallbackRequests = []
   const upstreamRequests = []
   const inspections = []
   const options = convertV4MiniflareOptions({ modules: true, script: bundle.outputFiles[0].text,
     compatibilityDate: '2026-11-23', compatibilityFlags: ['nodejs_compat'],
     resourcePersistencePath: join(temp, 'worker-state'),
-    durableObjects: { DOWNLOADER: { className: 'DownloaderContainer', useSQLite: true } },
+    durableObjects: { DOWNLOADER: { className: 'DownloaderState', useSQLite: true } },
     // Exercises the real writeDataPoint call. Miniflare discards the points.
     analyticsEngineDatasets: { EXTRACTIONS: { dataset: 'downloader_extractions' } },
     outboundService: live ? undefined : async request => {
@@ -74,6 +67,7 @@ async function setup(t, live) {
       return new Response(bytes, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(bytes.length) } })
     },
     serviceBindings: {
+      // Stands in for the Workers VPC binding to the VPS. Workerd runs the production Worker and Durable Object.
       EXTRACTOR: async request => {
         const path = new URL(request.url).pathname
         if (path === '/download') fallbackRequests.push(path)
@@ -316,11 +310,11 @@ test('long downloads are prepared in the background with progress, then streamed
   assert.equal((await prepare('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')).status, 410)
   assert.equal((await fetch(`${origin}/jobs/..%2F..%2Fetc`)).status, 404)
 
-  // A fetched file keeps its slot briefly for retries, so one more job fills the two download slots.
+  // A fetched file keeps its slot briefly for retries, so the remaining jobs fill the download slots.
   // Inspections still run while the slots are full.
   const ticket = { url: 'https://www.youtube.com/watch?v=fghijklmnop', selection: '134+140', audioRequired: true, resolution: null }
   const job = (jobId, body = ticket) => fetch(`${origin}/jobs/${jobId}`, { method: 'POST', body: JSON.stringify(body) })
-  assert.equal((await job('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')).status, 202)
+  for (let slot = 1; slot < maxJobs; slot++) assert.equal((await job(randomUUID())).status, 202)
   const busy = await job('dddddddd-dddd-dddd-dddd-dddddddddddd')
   assert.equal(busy.status, 429)
   assert.equal(busy.headers.get('X-Downloader-Error'), 'BUSY')

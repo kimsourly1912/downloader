@@ -1,0 +1,37 @@
+# Runs the native extractor on the VPS. See docs/vps-extractor.md.
+#
+# Nothing listens on a public port. cloudflared opens outbound connections to Cloudflare, and the Worker reaches the
+# extractor through its Workers VPC binding. Put TUNNEL_TOKEN in a .env file next to this one, never in the repository.
+services:
+  extractor:
+    build: .
+    image: downloader-extractor
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Staged media lives in the container's /tmp and is removed by the adapter. Bound the log size on the VPS disk.
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+
+  tunnel:
+    # Pinned by version and digest. Workers VPC needs the QUIC transport, so UDP 7844 must be open outbound.
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: tunnel --no-autoupdate --protocol quic run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in .env}
+    restart: unless-stopped
+    depends_on:
+      - extractor
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: local
+      options:
+        max-size: 10m

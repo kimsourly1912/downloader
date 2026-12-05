@@ -1,9 +1,12 @@
 import type { Resolution, SourceQuality, VideoPlatform } from './types/media.ts'
 
-export const maxMediaBytes = 512 * 1024 * 1024
+export const maxMediaBytes = 1536 * 1024 * 1024
 export const maxVideoSeconds = 2 * 60 * 60
-/** Upper bound for one download response, including the time the visitor takes to receive the file. */
-export const maxTransferMs = 30 * 60_000
+/**
+ * Upper bound for one download response, including the time the visitor takes to receive the file. A 1.5 GiB file
+ * needs about 3.5 Mbps to arrive within it.
+ */
+export const maxTransferMs = 60 * 60_000
 export const extractionHosts = [
   'facebook.com', '*.facebook.com', 'fb.watch', 'fbcdn.net', '*.fbcdn.net', 'fbsbx.com', '*.fbsbx.com',
   'youtube.com', '*.youtube.com', 'youtu.be', 'youtubei.googleapis.com', '*.googlevideo.com',
@@ -184,9 +187,19 @@ export type InspectionResult = { timing: InspectionTiming } & (
   { video: Omit<SourceVideo, 'formats' | 'live'> & { choices: MediaChoice[] } } | { failure: string | null }
 )
 
-export interface ExtractorBinding {
+/** The Durable Object that holds download tickets, per-visitor request counts, and recent inspection results. */
+export interface DownloaderStateBinding {
   consume(client: string): Promise<boolean>
   remember(tickets: MediaTicket[]): Promise<string[]>
   lookup(id: string): Promise<MediaTicket | null>
+  /** Inspects through the shared cache, so overlapping and repeated lookups of one link run the extractor once. */
+  inspectCached(url: string): Promise<InspectionResult>
+}
+
+/** The native extractor adapter in `container/`, reached through the Workers VPC binding. */
+export interface ExtractorService {
   fetch(input: Request): Promise<Response>
 }
+
+/** The extractor adapter ignores the host. Workers VPC routes by the binding's configured service. */
+export const extractorOrigin = 'http://extractor.internal'

@@ -1,5 +1,5 @@
-import { resolveVideoLink, validInfoKey } from '#shared/extraction'
-import type { ExtractorBinding, InspectionResult, JobStatus, MediaTicket, SourceVideo } from '#shared/extraction'
+import { extractorOrigin, resolveVideoLink, validInfoKey } from '#shared/extraction'
+import type { DownloaderStateBinding, ExtractorService, InspectionResult, JobStatus, MediaTicket, SourceVideo } from '#shared/extraction'
 import { platformNames } from '#shared/types/media'
 import type { DownloadProgress, VideoPlatform } from '#shared/types/media'
 import { chooseFormats } from '#shared/video-formats'
@@ -34,14 +34,22 @@ function publicProgress(status: JobStatus): DownloadProgress {
   return { state: 'preparing', downloadedBytes: status.downloadedBytes, totalBytes: status.totalBytes }
 }
 
-export async function containerExtractor(binding: ExtractorBinding | undefined, client: string,
+export interface ExtractorBindings {
+  /** Tickets, rate limits, and the shared inspection cache. */
+  state?: DownloaderStateBinding
+  /** The native extractor adapter. Media streams from it to the Worker directly, not through the Durable Object. */
+  service?: ExtractorService
+}
+
+export async function remoteExtractor(bindings: ExtractorBindings, client: string,
   options: ExtractorOptions = {}): Promise<VideoExtractor> {
   const { rateLimited = true } = options
-  if (!binding) throw new MediaFailure('TOOL_UNAVAILABLE')
-  if (rateLimited && !await binding.consume(client)) throw new MediaFailure('BUSY')
+  const { state, service } = bindings
+  if (!state || !service) throw new MediaFailure('TOOL_UNAVAILABLE')
+  if (rateLimited && !await state.consume(client)) throw new MediaFailure('BUSY')
 
   async function invoke(path: string, body: object | null, signal: AbortSignal) {
-    const response = await binding!.fetch(new Request(`http://extractor.internal${path}`, body ? {
+    const response = await service!.fetch(new Request(`${extractorOrigin}${path}`, body ? {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
     } : { signal }))
     if (!response.ok) {
@@ -53,7 +61,7 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
   }
 
   async function activeTicket(id: string) {
-    const ticket = await binding!.lookup(id)
+    const ticket = await state!.lookup(id)
     const link = ticket && resolveVideoLink(ticket.url)
     if (!ticket || !link) throw new MediaFailure('EXPIRED')
     return { ticket, platform: link.platform }
@@ -63,8 +71,7 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
     async inspect(url, signal) {
       signal.throwIfAborted()
       try {
-        const response = await invoke('/inspect-cached', { url }, signal)
-        const result = await response.json() as InspectionResult
+        const result: InspectionResult = await state.inspectCached(url)
         if (result.timing && ('video' in result || result.failure)) return result
       } catch {
         signal.throwIfAborted()
@@ -78,7 +85,7 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
       const infoKey = validInfoKey(source.infoKey) ? source.infoKey : undefined
       return { video: { title: source.title, thumbnail: source.thumbnail, duration: source.duration, infoKey, choices }, timing }
     },
-    remember: tickets => binding.remember(tickets),
+    remember: tickets => state.remember(tickets),
     async prepare(id, signal) {
       const { ticket, platform } = await activeTicket(id)
       // The Worker streams a Facebook CDN file itself, and checks that it can when the download starts.
@@ -103,7 +110,7 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
       const start = performance.now()
       // A prepared file streams at once. Without a job, for example from a page loaded before jobs existed,
       // the container prepares the file inside this request as before.
-      const prepared = await binding.fetch(new Request(`http://extractor.internal/jobs/${id}/file`, { signal }))
+      const prepared = await service.fetch(new Request(`${extractorOrigin}/jobs/${id}/file`, { signal }))
       if (prepared.ok) {
         const headers = new Headers(prepared.headers)
         headers.set('Server-Timing', `container;dur=${Math.round(performance.now() - start)};desc="prepared"`)

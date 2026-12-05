@@ -1,47 +1,36 @@
-import { Container } from '@cloudflare/containers'
-import { extractorDiagnostic, facebookMediaExpiry, facebookMediaUrl, invalidLinkMessage, resolveVideoLink, validInfoKey } from '../shared/extraction.ts'
-import type { InspectionResult, InspectionTiming, MediaTicket, SourceVideo } from '../shared/extraction.ts'
+import { DurableObject } from 'cloudflare:workers'
+import { extractorDiagnostic, extractorOrigin, facebookMediaExpiry, facebookMediaUrl, invalidLinkMessage, resolveVideoLink, validInfoKey } from '../shared/extraction.ts'
+import type { ExtractorService, InspectionResult, InspectionTiming, MediaTicket, SourceVideo } from '../shared/extraction.ts'
 import { chooseFormats } from '../shared/video-formats.ts'
 // @ts-expect-error Nitro emits this Worker module during the Nuxt build.
 import nitro from '../.output/server/index.mjs'
 
-// Instances created before direct egress saved an intercept-all setting. The library still routes their plain HTTP
-// through this entrypoint, so keep the export. HTTPS is not intercepted.
-export { ContainerProxy } from '@cloudflare/containers'
-
 interface Env {
-  DOWNLOADER: DurableObjectNamespace<DownloaderContainer>
+  DOWNLOADER: DurableObjectNamespace<DownloaderState>
+  /** The native extractor adapter on the VPS, reached privately through Workers VPC and Cloudflare Tunnel. */
+  EXTRACTOR: ExtractorService
   ASSETS: Fetcher
-  DOWNLOADER_IDLE_MINUTES: string
 }
 
 type ResolvedVideo = Extract<InspectionResult, { video: unknown }>['video']
 
-export class DownloaderContainer extends Container<Env> {
-  defaultPort = 3000
-  sleepAfter = this.env.DOWNLOADER_IDLE_MINUTES === '10' ? '10m' : '2m'
-  // The container proxy enforces the platform allowlist. Worker egress would replace yt-dlp's TLS client and
-  // source address, which YouTube and TikTok reject.
-  enableInternet = true
-
+/**
+ * Holds download tickets, per-visitor request counts, and recent inspection results. One named instance serves the
+ * app, so every request sees the same tickets and limits. Media never passes through it.
+ */
+export class DownloaderState extends DurableObject<Env> {
   private readonly inspections = new Map<string, { video: ResolvedVideo, expiresAt: number }>()
   private readonly pending = new Map<string, Promise<InspectionResult>>()
   private readonly requests = new Map<string, { count: number, expiresAt: number }>()
 
-  constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS download_tickets (
       id TEXT PRIMARY KEY, ticket_json TEXT NOT NULL, expires_at INTEGER NOT NULL
     )`)
   }
 
-  override async fetch(request: Request): Promise<Response> {
-    if (request.method !== 'POST' || new URL(request.url).pathname !== '/inspect-cached') return super.fetch(request)
-    const { url } = await request.json<{ url?: unknown }>()
-    return Response.json(await this.inspectCached(url), { headers: { 'Cache-Control': 'no-store' } })
-  }
-
-  private async inspectCached(input: unknown): Promise<InspectionResult> {
+  async inspectCached(input: unknown): Promise<InspectionResult> {
     const url = resolveVideoLink(input)?.url
     const timing: InspectionTiming = { cache: 'miss' }
     if (!url) return { failure: 'INVALID_LINK', timing }
@@ -63,10 +52,8 @@ export class DownloaderContainer extends Container<Env> {
 
   private async resolveInspection(url: string, timing: InspectionTiming): Promise<InspectionResult> {
     const start = performance.now()
-    const running = this.ctx.container?.running
-    if (running !== undefined) timing.container = running ? 'warm' : 'cold'
     try {
-      const result = await super.fetch(new Request('http://extractor.internal/inspect', {
+      const result = await this.env.EXTRACTOR.fetch(new Request(`${extractorOrigin}/inspect`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url }), signal: AbortSignal.timeout(60_000)
       }))

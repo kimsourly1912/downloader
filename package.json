@@ -16,7 +16,6 @@
     "test:runtime": "node --test tests/runtime.test.mjs"
   },
   "dependencies": {
-    "@cloudflare/containers": "0.3.7",
     "@iconify-json/lucide": "^1.2.0",
     "@nuxt/ui": "4.13.1",
     "nuxt": "4.6.3",

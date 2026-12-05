@@ -1,15 +1,11 @@
-import { bindings, defineConfig, defineContainer, exports } from 'cf/config'
+import { bindings, defineConfig, exports } from 'cf/config'
 
 const workerName = 'downloader-beta'
-const container = defineContainer({
-  name: 'downloader-beta',
-  image: { dockerfile: './Dockerfile' },
-  instanceType: 'basic',
-  maxInstances: 1
-})
+// The Workers VPC service that reaches the extractor on the VPS through Cloudflare Tunnel. See docs/vps-extractor.md.
+// Builds without it, such as pull request checks, use a placeholder. The deploy workflow refuses to deploy without it.
+const extractorServiceId = process.env.EXTRACTOR_VPC_SERVICE_ID || '00000000-0000-0000-0000-000000000000'
 
 export default defineConfig({
-  containers: [container],
   worker: {
     name: workerName,
     entrypoint: './cloudflare/worker.ts',
@@ -20,14 +16,16 @@ export default defineConfig({
     previewUrls: false,
     assets: { runWorkerFirst: true },
     exports: {
-      DownloaderContainer: exports.durableObject({ storage: 'sqlite', container })
+      DownloaderState: exports.durableObject({ storage: 'sqlite' }),
+      // The class was container-backed before the extractor moved to a VPS. Renaming keeps its stored tickets.
+      DownloaderContainer: exports.durableObject({ state: 'renamed', renamedTo: 'DownloaderState' })
     },
     env: {
-      DOWNLOADER: bindings.durableObject({ worker: workerName, exportName: 'DownloaderContainer' }),
+      DOWNLOADER: bindings.durableObject({ worker: workerName, exportName: 'DownloaderState' }),
+      EXTRACTOR: bindings.vpcService({ id: extractorServiceId }),
       ASSETS: bindings.assets(),
       // One data point per inspection or download outcome, to measure platform blocks such as YouTube's bot check.
-      EXTRACTIONS: bindings.analyticsEngineDataset({ name: 'downloader_extractions' }),
-      DOWNLOADER_IDLE_MINUTES: bindings.text(process.env.DOWNLOADER_IDLE_MINUTES === '10' ? '10' : '2')
+      EXTRACTIONS: bindings.analyticsEngineDataset({ name: 'downloader_extractions' })
     }
   }
 })
