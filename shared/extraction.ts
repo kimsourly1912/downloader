@@ -168,7 +168,7 @@ export type ExtractorError = 'INVALID_LINK' | 'BUSY' | 'EXPIRED' | 'UNAVAILABLE'
 export type JobStatus =
   | { state: 'preparing', downloadedBytes: number, totalBytes: number | null }
   | { state: 'ready', sizeBytes: number }
-  | { state: 'failed', code: ExtractorError, diagnostic?: string }
+  | { state: 'failed', code: ExtractorError, diagnostic?: string, platform: VideoPlatform }
 
 export const extractorDiagnostic = /^(?:http-[45]\d{2}|network-timeout|certificate|tls|connection|challenge|unexpected-content|unknown|client-fallback|aborted|deadline|output-limit|spawn|file-too-large|format-unavailable|missing-file|media-check|internal|transport|bot-check|captcha|rate-limited|region|upcoming|members-only|drm|private|removed|login)$/
 

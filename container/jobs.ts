@@ -95,7 +95,7 @@ export function startJob(id: string, ticket: MediaTicket, platform: VideoPlatfor
     console.error(`job failed code=${failure.code} diagnostic=${failure.diagnostic ?? 'none'} ` +
       `downloaded=${job.status.state === 'preparing' ? job.status.downloadedBytes : 0} ms=${Math.round(performance.now() - started)}`)
     if (jobs.get(id) !== job) return
-    job.status = { state: 'failed', code: failure.code, diagnostic: failure.diagnostic }
+    job.status = { state: 'failed', code: failure.code, diagnostic: failure.diagnostic, platform }
     job.expiresAt = Date.now() + keepFailureFor
   })
   return job.status

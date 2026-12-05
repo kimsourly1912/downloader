@@ -61,6 +61,8 @@ async function setup(t, live) {
     compatibilityDate: '2026-11-23', compatibilityFlags: ['nodejs_compat'],
     resourcePersistencePath: join(temp, 'worker-state'),
     durableObjects: { DOWNLOADER: { className: 'DownloaderContainer', useSQLite: true } },
+    // Exercises the real writeDataPoint call. Miniflare discards the points.
+    analyticsEngineDatasets: { EXTRACTIONS: { dataset: 'downloader_extractions' } },
     outboundService: live ? undefined : async request => {
       const url = new URL(request.url)
       upstreamRequests.push(url.href)

@@ -1,5 +1,6 @@
 import { resolveVideoLink, validInfoKey } from '#shared/extraction'
 import type { ExtractorBinding, InspectionResult, JobStatus, MediaTicket, SourceVideo } from '#shared/extraction'
+import { platformNames } from '#shared/types/media'
 import type { DownloadProgress, VideoPlatform } from '#shared/types/media'
 import { chooseFormats } from '#shared/video-formats'
 import { streamFacebookMp4 } from './facebook-cdn'
@@ -24,7 +25,11 @@ export interface ExtractorOptions {
 }
 
 function publicProgress(status: JobStatus): DownloadProgress {
-  if (status.state === 'failed') throw extractorFailure(status.code, status.diagnostic)
+  if (status.state === 'failed') {
+    const failure = extractorFailure(status.code, status.diagnostic)
+    if (status.platform in platformNames) failure.platform = status.platform
+    throw failure
+  }
   if (status.state === 'ready') return { state: 'ready' }
   return { state: 'preparing', downloadedBytes: status.downloadedBytes, totalBytes: status.totalBytes }
 }
@@ -75,11 +80,16 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
     },
     remember: tickets => binding.remember(tickets),
     async prepare(id, signal) {
-      const { ticket } = await activeTicket(id)
+      const { ticket, platform } = await activeTicket(id)
       // The Worker streams a Facebook CDN file itself, and checks that it can when the download starts.
       if (ticket.mediaUrl) return { state: 'ready' }
-      const response = await invoke(`/jobs/${id}`, ticket, signal)
-      return publicProgress(await response.json() as JobStatus)
+      try {
+        const response = await invoke(`/jobs/${id}`, ticket, signal)
+        return publicProgress(await response.json() as JobStatus)
+      } catch (error) {
+        if (error instanceof MediaFailure) error.platform = platform
+        throw error
+      }
     },
     async progress(id, signal) {
       const response = await invoke(`/jobs/${id}`, null, signal)
@@ -105,6 +115,7 @@ export async function containerExtractor(binding: ExtractorBinding | undefined, 
         const failure = error instanceof MediaFailure ? error : new MediaFailure('UPSTREAM_ERROR', 'transport')
         if (!(error instanceof MediaFailure)) console.error('Downloader container download failed', error instanceof Error ? error.name : 'UnknownError')
         failure.containerMs = Math.round(performance.now() - start)
+        failure.platform = platform
         throw failure
       })
       const headers = new Headers(response.headers)

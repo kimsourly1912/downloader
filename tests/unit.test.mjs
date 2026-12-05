@@ -6,6 +6,7 @@ import { publicAddress, startEgressProxy, tunnelTarget } from '../container/egre
 import { classifyFailure } from '../container/extractor.ts'
 import { allowedExtractionHost, facebookUrl, maxMediaBytes, resolveVideoLink, validInfoKey, validSelection } from '../shared/extraction.ts'
 import { chooseFormats } from '../shared/video-formats.ts'
+import { extractionDataPoint } from '../server/utils/extraction-events.ts'
 
 test('allows supported Facebook URLs and rejects non-video or unsafe destinations', () => {
   for (const path of ['/share/v/Video_Abc/', '/share/r/Reel_Abc/', '/watch/?v=123', '/reel/123/', '/page/videos/123']) {
@@ -158,4 +159,16 @@ test('classifies yt-dlp failures by their final error line', () => {
   // A warning about a skipped client must not decide the result.
   const warned = classifyFailure('WARNING: [youtube] abcdefghijk: Sign in to confirm your age for client tv\nERROR: [youtube] abcdefghijk: Unable to download API page: HTTP Error 503')
   assert.deepEqual([warned.code, warned.diagnostic], ['UPSTREAM_ERROR', 'http-503'])
+})
+
+test('extraction events keep a fixed column order and hold no link or visitor data', () => {
+  assert.deepEqual(extractionDataPoint({ platform: 'youtube', operation: 'inspect', outcome: 'UPSTREAM_RESTRICTED',
+    diagnostic: 'bot-check', cache: 'miss', container: 'warm', extractorMs: 4200, containerMs: 4500 }), {
+    indexes: ['youtube'],
+    blobs: ['youtube', 'inspect', 'UPSTREAM_RESTRICTED', 'bot-check', 'miss', 'warm'],
+    doubles: [4200, 4500]
+  })
+  assert.deepEqual(extractionDataPoint({ platform: 'tiktok', operation: 'download', outcome: 'ok' }), {
+    indexes: ['tiktok'], blobs: ['tiktok', 'download', 'ok', '', '', ''], doubles: [-1, -1]
+  })
 })

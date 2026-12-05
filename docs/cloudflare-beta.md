@@ -26,3 +26,32 @@ npm run deploy:cloudflare
 ## Verify a download
 
 Open `downloader.angder.app` in a fresh browser session, then download the known Reel and a regular public video from the deployed app. [Release checks](release-checks.md) records the remaining hosted checks.
+
+## Measure platform blocks
+
+The Worker writes one Workers Analytics Engine data point to the `downloader_extractions` dataset for each inspection or download whose link resolved. It records the platform, the operation, the public outcome, the internal diagnostic such as `bot-check` or `client-fallback`, cache and container state, and timings. It never records the link, title, or visitor address. Workers Paid includes 10 million data points a month, and Analytics Engine keeps them for three months.
+
+| Column | Value |
+| --- | --- |
+| `blob1` | Platform |
+| `blob2` | `inspect` or `download` |
+| `blob3` | `ok` or the public error code |
+| `blob4` | Diagnostic, or empty |
+| `blob5` | Inspection cache: `hit`, `miss`, or `shared` |
+| `blob6` | Container: `warm` or `cold`, when known |
+| `double1`, `double2` | Extractor and container milliseconds, or `-1` when unknown |
+
+Query it with an API token that has **Account Analytics Read**. Use `SUM(_sample_interval)` rather than `COUNT()`, because Analytics Engine may sample.
+
+```sh
+curl "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analytics_engine/sql" \
+  -H "Authorization: Bearer $CLOUDFLARE_ANALYTICS_TOKEN" \
+  --data "SELECT toStartOfDay(timestamp) AS day, blob2 AS operation, blob3 AS outcome, blob4 AS diagnostic,
+    SUM(_sample_interval) AS attempts
+  FROM downloader_extractions
+  WHERE blob1 = 'youtube' AND timestamp > NOW() - INTERVAL '7' DAY
+  GROUP BY day, operation, outcome, diagnostic
+  ORDER BY day, attempts DESC"
+```
+
+The YouTube bot check rate is the `bot-check` attempts divided by all YouTube inspections with cache `miss`. Successful inspections with `client-fallback` mean the fast visionOS client failed and the default clients passed. A rise in those is an early sign of more blocking.
