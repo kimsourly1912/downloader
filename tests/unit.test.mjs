@@ -4,6 +4,7 @@ import { request } from 'node:http'
 import { test } from 'node:test'
 import { publicAddress, startEgressProxy, tunnelTarget } from '../container/egress-proxy.ts'
 import { classifyFailure } from '../container/extractor.ts'
+import { browserDownloadFormats, browserDownloadFrameUrl, browserVideo, youtubeOembedUrl } from '../shared/browser-download.ts'
 import { allowedExtractionHost, facebookUrl, maxMediaBytes, resolveVideoLink, validInfoKey, validSelection } from '../shared/extraction.ts'
 import { chooseFormats } from '../shared/video-formats.ts'
 import { extractionDataPoint } from '../server/utils/extraction-events.ts'
@@ -172,4 +173,23 @@ test('extraction events keep a fixed column order and hold no link or visitor da
   assert.deepEqual(extractionDataPoint({ platform: 'tiktok', operation: 'download', outcome: 'ok' }), {
     indexes: ['tiktok'], blobs: ['tiktok', 'download', 'ok', '', '', ''], doubles: [-1, -1]
   })
+})
+
+test('browser downloads accept only YouTube links and send loader.to the normalized watch URL', () => {
+  const video = browserVideo('https://youtu.be/abcdefghijk?si=share&t=10')
+  assert.deepEqual(video, { id: 'abcdefghijk', url: 'https://www.youtube.com/watch?v=abcdefghijk',
+    thumbnail: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg' })
+  assert.deepEqual(browserVideo('https://www.youtube.com/shorts/bcdefghijkl')?.url, 'https://www.youtube.com/watch?v=bcdefghijkl')
+  for (const input of ['https://www.tiktok.com/@a/video/1', 'https://www.facebook.com/reel/1/', 'javascript:alert(1)',
+    'https://www.youtube.com/watch?v=short', 'https://evil.example/watch?v=abcdefghijk', 42]) {
+    assert.equal(browserVideo(input), null, String(input))
+  }
+
+  const frame = new URL(browserDownloadFrameUrl(video, '720'))
+  assert.equal(frame.origin + frame.pathname, 'https://p.savenow.to/api/button/')
+  assert.deepEqual(Object.fromEntries(frame.searchParams), {
+    url: 'https://www.youtube.com/watch?v=abcdefghijk', f: '720', color: '234f3b' })
+  assert.deepEqual(browserDownloadFormats.map(format => format.id), ['1080', '720', '480', '360', 'mp3'])
+  assert.equal(youtubeOembedUrl(video),
+    'https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabcdefghijk&format=json')
 })

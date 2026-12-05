@@ -105,6 +105,10 @@ test('public Worker streams compatible MP4s and falls back for unsafe CDN redire
   const homepage = await request('/')
   assert.equal(homepage.status, 200)
   assert.match(await homepage.text(), /Save a video/)
+  // The browser download page is a client route served by the same Worker.
+  const lite = await request('/lite')
+  assert.equal(lite.status, 200)
+  await lite.body.cancel()
   const css = (await readdir('.output/public/_nuxt')).find(name => name.endsWith('.css'))
   assert.equal((await request(`/_nuxt/${css}`)).status, 200)
   assert.equal((await inspect(request, 'x'.repeat(4100))).status, 400)
