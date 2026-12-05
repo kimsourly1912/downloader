@@ -254,6 +254,74 @@ test('YouTube and TikTok use format selections, normalized links and platform fi
   assert.deepEqual(upstreamRequests, [])
 })
 
+test('long downloads are prepared in the background with progress, then streamed', { timeout: 45_000 }, async t => {
+  const { request, origin, temp, extractorCalls } = await setup(t, false)
+  const prepare = id => request(`/api/downloads/${id}/prepare`, { method: 'POST' })
+  const progress = id => request(`/api/downloads/${id}/progress`)
+  const video = await (await inspect(request, 'https://www.youtube.com/watch?v=fghijklmnop')).json()
+  const { id } = video.qualities[0]
+
+  const started = await prepare(id)
+  assert.equal(started.status, 200)
+  assert.deepEqual(await started.json(), { state: 'preparing', downloadedBytes: 0, totalBytes: null })
+  // The fixture reports 1000 bytes for each of the two tracks before it finishes.
+  let status
+  for (let attempt = 0; attempt < 50; attempt++) {
+    status = await (await progress(id)).json()
+    if (status.state === 'preparing' && status.downloadedBytes === 2000) break
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.deepEqual(status, { state: 'preparing', downloadedBytes: 2000, totalBytes: null })
+  // Asking again reports the same job instead of starting a second download.
+  assert.equal((await (await prepare(id)).json()).state, 'preparing')
+  while (status.state === 'preparing') {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    status = await (await progress(id)).json()
+  }
+  assert.deepEqual(status, { state: 'ready' })
+  assert.equal((await extractorCalls()).filter(call => call.startsWith('download')).length, 1)
+
+  // The prepared file can be fetched more than once, for example when a download manager retries it.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const file = await request(`/api/downloads/${id}`)
+    assert.equal(file.status, 200)
+    assert.match(file.headers.get('Server-Timing'), /desc="prepared"/)
+    assert.equal(file.headers.get('Content-Length'), String((await readFile(join(temp, '360.mp4'))).length))
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), await readFile(join(temp, '360.mp4')))
+  }
+  assert.equal((await extractorCalls()).filter(call => call.startsWith('download')).length, 1)
+
+  // A failed preparation reports the same error and message as a direct download.
+  const oversized = await (await inspect(request, 'https://www.youtube.com/watch?v=defghijklmn')).json()
+  await (await prepare(oversized.qualities[0].id)).body.cancel()
+  let failed
+  for (let attempt = 0; attempt < 50; attempt++) {
+    failed = await progress(oversized.qualities[0].id)
+    if (failed.status !== 200) break
+    await failed.body.cancel()
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.equal(failed.status, 422)
+  assert.match(failed.headers.get('Server-Timing'), /desc="file-too-large"/)
+  assert.equal((await failed.json()).data.code, 'NO_FORMAT')
+
+  // Unknown jobs and malformed IDs read as expired. The container refuses job IDs that are not ticket IDs.
+  assert.equal((await progress('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')).status, 410)
+  assert.equal((await prepare('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')).status, 410)
+  assert.equal((await fetch(`${origin}/jobs/..%2F..%2Fetc`)).status, 404)
+
+  // A fetched file keeps its slot briefly for retries, so one more job fills the two download slots.
+  // Inspections still run while the slots are full.
+  const ticket = { url: 'https://www.youtube.com/watch?v=fghijklmnop', selection: '134+140', audioRequired: true, resolution: null }
+  const job = (jobId, body = ticket) => fetch(`${origin}/jobs/${jobId}`, { method: 'POST', body: JSON.stringify(body) })
+  assert.equal((await job('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')).status, 202)
+  const busy = await job('dddddddd-dddd-dddd-dddd-dddddddddddd')
+  assert.equal(busy.status, 429)
+  assert.equal(busy.headers.get('X-Downloader-Error'), 'BUSY')
+  assert.equal((await inspect(request, 'https://www.youtube.com/watch?v=abcdefghijk')).status, 200)
+  assert.equal((await job('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', { ...ticket, selection: 'bad format' })).status, 422)
+})
+
 test('real authorized video link through the production Worker and extractor adapter', {
   timeout: 220_000, skip: !process.env.DOWNLOADER_TEST_URL
 }, async t => {

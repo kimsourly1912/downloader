@@ -69,6 +69,11 @@ if (args.includes('--dump-single-json')) {
   const format = selection === 'all[format_id="134"]+all[format_id="140"]' && youtube
     ? '360' : selection.match(/^all\[format_id="(180|360|sd|hd)"\]$/)?.[1]
   if (!format) process.exit(1)
+  // Reports progress like yt-dlp's progress template, once for each track, and takes a moment for one test video.
+  if (args.includes('--progress-template')) {
+    for (const id of ids) console.log(`downloader-progress ${id} 1000`)
+    if (source.searchParams.get('v') === 'fghijklmnop') await new Promise(resolve => setTimeout(resolve, 2500))
+  }
   const height = { sd: '180', hd: '360' }[format] ?? format
   const output = args[args.indexOf('--output') + 1].replace('%(ext)s', 'mp4').replaceAll('%%', '%')
   await copyFile(`${process.env.DOWNLOADER_TEST_FIXTURE}/${height}.mp4`, output)
